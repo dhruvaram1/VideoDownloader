@@ -1,4 +1,4 @@
-"""FastAPI backend for Shiva KVs Video Downloader."""
+"""FastAPI backend for Shiva KV's Video Downloader."""
 
 from __future__ import annotations
 
@@ -72,7 +72,7 @@ async def lifespan(_app: FastAPI):
     cleanup_stale_temp_dirs()
 
 
-app = FastAPI(title="Shiva KVs Video Downloader", lifespan=lifespan)
+app = FastAPI(title="Shiva KV's Video Downloader", lifespan=lifespan)
 app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
 

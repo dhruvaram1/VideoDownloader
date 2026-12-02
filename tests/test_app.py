@@ -1,4 +1,4 @@
-"""Unit and integration tests for Shiva KVs Video Downloader."""
+"""Unit and integration tests for Shiva KV's Video Downloader."""
 
 from __future__ import annotations
 
@@ -96,7 +96,7 @@ class ApiTests(unittest.IsolatedAsyncioTestCase):
         resp = await self.client.get("/")
         self.assertEqual(resp.status_code, 200)
         html = resp.text
-        self.assertIn("Shiva KVs Video Downloader", html)
+        self.assertIn("Shiva KV's Video Downloader", html)
         self.assertIn('placeholder="Paste your video URL here..."', html)
         self.assertIn("Fetch Video", html)
 

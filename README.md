@@ -1,4 +1,4 @@
-# Shiva KVs Video Downloader
+# Shiva KV's Video Downloader
 
 Lightweight web application to inspect publicly accessible videos (YouTube, Instagram, Facebook, X/Twitter, and direct video URLs) and download genuinely available MP4 resolutions.
 
