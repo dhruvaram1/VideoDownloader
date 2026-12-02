@@ -161,17 +161,19 @@ def classify_resolution(width: int | None, height: int | None) -> tuple[int, str
     return short_side, f"{short_side}p"
 
 
-def _format_score(fmt: dict[str, Any]) -> tuple[int, int, int, float]:
+def _format_score(fmt: dict[str, Any]) -> tuple[int, int, int, int, float]:
     """Score a video format so native H.264/MP4 streams are preferred over transcode candidates."""
     ext = (fmt.get("ext") or "").lower()
     vcodec = (fmt.get("vcodec") or "").lower()
-    acodec = (fmt.get("acodec") or "none").lower()
+    acodec_raw = fmt.get("acodec")
+    protocol = (fmt.get("protocol") or "").lower()
 
-    is_avc = 1 if vcodec.startswith("avc") or "h264" in vcodec else 0
     is_mp4 = 1 if ext == "mp4" else 0
-    has_audio = 1 if acodec != "none" else 0
+    is_avc = 1 if (vcodec.startswith("avc") or "h264" in vcodec or (not vcodec and is_mp4)) else 0
+    has_audio = 1 if acodec_raw != "none" else 0
+    is_direct_http = 1 if protocol in {"http", "https"} else 0
     tbr = float(fmt.get("tbr") or fmt.get("vbr") or 0.0)
-    return (is_avc, is_mp4, has_audio, tbr)
+    return (has_audio, is_avc, is_mp4, is_direct_http, tbr)
 
 
 def _select_best_audio(formats: list[dict[str, Any]]) -> dict[str, Any] | None:
@@ -180,8 +182,11 @@ def _select_best_audio(formats: list[dict[str, Any]]) -> dict[str, Any] | None:
         f
         for f in formats
         if not f.get("has_drm")
-        and (f.get("vcodec") in (None, "none"))
-        and (f.get("acodec") not in (None, "none"))
+        and f.get("vcodec") == "none"
+        and f.get("acodec") != "none"
+        and (f.get("audio_ext") != "none" or f.get("acodec") is not None)
+        and (f.get("ext") or "").lower() != "mhtml"
+        and (f.get("protocol") or "").lower() != "mhtml"
         and f.get("format_id")
     ]
     if not audio_candidates:
@@ -469,18 +474,20 @@ def _extract_ytdlp_info_sync(url: str, platform: str) -> CachedMedia:
     formats: list[dict[str, Any]] = info.get("formats") or []
     best_audio = _select_best_audio(formats)
 
-    best_per_tier: dict[str, tuple[tuple[int, int, int, float], FormatChoice]] = {}
+    best_per_tier: dict[str, tuple[tuple[int, int, int, int, float], FormatChoice]] = {}
 
     for fmt in formats:
         if fmt.get("has_drm"):
             continue
         fmt_id = fmt.get("format_id")
-        vcodec = (fmt.get("vcodec") or "none").lower()
-        acodec = (fmt.get("acodec") or "none").lower()
+        vcodec_raw = fmt.get("vcodec")
+        acodec_raw = fmt.get("acodec")
+        acodec = (acodec_raw or "").lower()
         ext = (fmt.get("ext") or "").lower()
+        video_ext = (fmt.get("video_ext") or "").lower()
         protocol = (fmt.get("protocol") or "").lower()
 
-        if not fmt_id or vcodec == "none" or ext == "mhtml" or protocol == "mhtml":
+        if not fmt_id or vcodec_raw == "none" or video_ext == "none" or ext == "mhtml" or protocol == "mhtml":
             continue
 
         classified = classify_resolution(fmt.get("width"), fmt.get("height"))
@@ -489,7 +496,7 @@ def _extract_ytdlp_info_sync(url: str, platform: str) -> CachedMedia:
         res_num, label = classified
         key = f"{res_num}p"
 
-        has_audio = acodec != "none"
+        has_audio = acodec_raw != "none"
         if not has_audio and (not best_audio or not ffmpeg_exe):
             # Cannot merge video-only stream without an audio track and ffmpeg.
             continue
@@ -499,7 +506,7 @@ def _extract_ytdlp_info_sync(url: str, platform: str) -> CachedMedia:
                 continue
             format_spec = str(fmt_id)
             filesize = fmt.get("filesize") or fmt.get("filesize_approx")
-            needs_audio_transcode = ext != "mp4" and "mp4a" not in acodec and "aac" not in acodec
+            needs_audio_transcode = ext != "mp4" and bool(acodec) and "mp4a" not in acodec and "aac" not in acodec
         else:
             assert best_audio is not None
             format_spec = f"{fmt_id}+{best_audio['format_id']}"

@@ -13,6 +13,8 @@ from app.media import (
     CachedMedia,
     FormatChoice,
     TEMP_ROOT,
+    _extract_ytdlp_info_sync,
+    _select_best_audio,
     _translate_ytdlp_error,
     classify_resolution,
     sanitize_filename,
@@ -80,6 +82,70 @@ class MediaLogicTests(unittest.TestCase):
         )
         self.assertIn("anti-bot check", msg)
         self.assertNotIn("Private, age-restricted", msg)
+
+    def test_x_unknown_codec_progressive_and_audio_formats(self) -> None:
+        sample_info = {
+            "title": "Sample X Video",
+            "thumbnail": "https://pbs.twimg.com/media/thumb.jpg",
+            "duration": 47,
+            "formats": [
+                {
+                    "format_id": "hls-audio-128000-Audio",
+                    "ext": "mp4",
+                    "vcodec": "none",
+                    "acodec": None,
+                    "video_ext": "none",
+                    "audio_ext": "mp4",
+                    "tbr": 128,
+                    "protocol": "m3u8_native",
+                },
+                {
+                    "format_id": "http-950",
+                    "ext": "mp4",
+                    "vcodec": None,
+                    "acodec": None,
+                    "video_ext": "mp4",
+                    "audio_ext": "none",
+                    "width": 480,
+                    "height": 852,
+                    "tbr": 950,
+                    "protocol": "https",
+                },
+                {
+                    "format_id": "http-2176",
+                    "ext": "mp4",
+                    "vcodec": None,
+                    "acodec": None,
+                    "video_ext": "mp4",
+                    "audio_ext": "none",
+                    "width": 720,
+                    "height": 1280,
+                    "tbr": 2176,
+                    "protocol": "https",
+                },
+                {
+                    "format_id": "hls-872",
+                    "ext": "mp4",
+                    "vcodec": "avc1.64001F",
+                    "acodec": "none",
+                    "video_ext": "mp4",
+                    "audio_ext": "none",
+                    "width": 720,
+                    "height": 1280,
+                    "tbr": 872,
+                    "protocol": "m3u8_native",
+                },
+            ],
+        }
+        best_audio = _select_best_audio(sample_info["formats"])
+        self.assertIsNotNone(best_audio)
+        self.assertEqual(best_audio["format_id"], "hls-audio-128000-Audio")
+
+        with patch("app.media.yt_dlp.YoutubeDL") as mock_ydl_cls:
+            mock_ydl_cls.return_value.__enter__.return_value.extract_info.return_value = sample_info
+            media = _extract_ytdlp_info_sync("https://x.com/user/status/123", "x")
+        self.assertEqual([c.label for c in media.choices.values()], ["480p", "720p HD"])
+        self.assertEqual(media.choices["720p"].format_spec, "http-2176")
 
 
 class ApiTests(unittest.IsolatedAsyncioTestCase):
