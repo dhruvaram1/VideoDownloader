@@ -162,7 +162,7 @@ class ApiTests(unittest.IsolatedAsyncioTestCase):
         resp = await self.client.get("/")
         self.assertEqual(resp.status_code, 200)
         html = resp.text
-        self.assertIn("Shiva KV's Video Downloader", html)
+        self.assertIn('<a class="title-link" href="/">Shiva KV\'s Video Downloader</a>', html)
         self.assertIn('placeholder="Paste your video URL here..."', html)
         self.assertIn("Fetch Video", html)
 

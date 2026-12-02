@@ -29,6 +29,17 @@ body {
   color: #111827;
 }
 
+.title-link {
+  color: inherit;
+  text-decoration: none;
+}
+
+.title-link:hover,
+.title-link:focus-visible {
+  text-decoration: underline;
+  text-underline-offset: 4px;
+}
+
 .search-form {
   display: flex;
   gap: 10px;
@@ -223,16 +234,33 @@ body {
 
 @media (max-width: 560px) {
   .container {
-    padding-top: 36px;
+    padding: 36px 16px 32px;
+  }
+
+  .title {
+    font-size: 1.35rem;
   }
 
   .search-form {
     flex-direction: column;
     align-items: stretch;
+    gap: 12px;
+  }
+
+  .url-input {
+    flex: none;
+    width: 100%;
+    height: 48px;
+    min-height: 48px;
+    font-size: 16px;
+    padding: 0 18px;
   }
 
   .primary-btn {
     width: 100%;
+    height: 48px;
+    min-height: 48px;
+    font-size: 1rem;
   }
 
   .preview-card {
@@ -241,5 +269,9 @@ body {
 
   .preview-thumb {
     width: 100%;
+  }
+
+  .option-row {
+    flex-wrap: wrap;
   }
 }
