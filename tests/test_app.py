@@ -9,7 +9,14 @@ from urllib.parse import unquote
 import httpx
 
 from app.main import app
-from app.media import CachedMedia, FormatChoice, TEMP_ROOT, classify_resolution, sanitize_filename
+from app.media import (
+    CachedMedia,
+    FormatChoice,
+    TEMP_ROOT,
+    _translate_ytdlp_error,
+    classify_resolution,
+    sanitize_filename,
+)
 from app.security import URLValidationError, identify_platform, validate_public_url
 
 
@@ -65,6 +72,14 @@ class MediaLogicTests(unittest.TestCase):
     def test_sanitize_filename(self) -> None:
         self.assertEqual(sanitize_filename('Test: Video / "2026"?'), "Test Video 2026")
         self.assertEqual(sanitize_filename("..."), "video")
+
+    def test_translate_bot_check_distinct_from_private_auth(self) -> None:
+        msg = _translate_ytdlp_error(
+            "ERROR: [youtube] siVBqqTEuqc: Sign in to confirm you're not a bot.",
+            "youtube",
+        )
+        self.assertIn("anti-bot check", msg)
+        self.assertNotIn("Private, age-restricted", msg)
 
 
 class ApiTests(unittest.IsolatedAsyncioTestCase):

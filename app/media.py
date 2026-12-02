@@ -206,6 +206,13 @@ def _translate_ytdlp_error(raw_message: str, platform: str | None) -> str:
     if "drm" in lower or "widevine" in lower or "encrypted" in lower:
         return f"{platform_name} protects this video with DRM, which cannot be bypassed or downloaded."
 
+    if "not a bot" in lower or ("bot" in lower and "confirm" in lower):
+        return (
+            f"{platform_name} blocked automated retrieval from this server's IP address "
+            "(anti-bot check). Cloud hosts such as Vercel are commonly blocked by platforms; "
+            "direct MP4 URLs or running locally will work."
+        )
+
     if any(
         token in lower
         for token in (
