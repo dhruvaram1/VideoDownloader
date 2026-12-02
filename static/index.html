@@ -1,0 +1,53 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Shiva KVs Video Downloader</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <main class="container">
+    <h1 class="title">Shiva KVs Video Downloader</h1>
+
+    <form id="fetch-form" class="search-form" novalidate>
+      <input
+        id="url-input"
+        class="url-input"
+        type="url"
+        name="url"
+        placeholder="Paste your video URL here..."
+        autocomplete="off"
+        spellcheck="false"
+        aria-label="Video URL"
+        required
+      />
+      <button id="fetch-btn" class="primary-btn" type="submit">Fetch Video</button>
+    </form>
+
+    <div id="loading" class="status-box" role="status" aria-live="polite" hidden>
+      <span id="loading-text">Retrieving video information...</span>
+    </div>
+
+    <div id="error-box" class="error-box" role="alert" hidden></div>
+
+    <section id="result-section" class="result-section" hidden>
+      <div class="preview-card">
+        <img id="preview-thumb" class="preview-thumb" alt="Video thumbnail" hidden />
+        <div class="preview-meta">
+          <p id="preview-source" class="preview-source"></p>
+          <h2 id="preview-title" class="preview-title"></h2>
+          <p id="preview-duration" class="preview-duration" hidden></p>
+        </div>
+      </div>
+
+      <div class="options-block">
+        <p class="options-heading">Available MP4 Downloads</p>
+        <div id="options-list" class="options-list"></div>
+      </div>
+    </section>
+  </main>
+
+  <script src="/static/app.js" defer></script>
+</body>
+</html>

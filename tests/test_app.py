@@ -1,0 +1,179 @@
+"""Unit and integration tests for Shiva KVs Video Downloader."""
+
+from __future__ import annotations
+
+import unittest
+from unittest.mock import AsyncMock, patch
+from urllib.parse import unquote
+
+import httpx
+
+from app.main import app
+from app.media import CachedMedia, FormatChoice, TEMP_ROOT, classify_resolution, sanitize_filename
+from app.security import URLValidationError, identify_platform, validate_public_url
+
+
+class SecurityTests(unittest.TestCase):
+    def test_rejects_invalid_schemes_and_local_hosts(self) -> None:
+        bad_urls = [
+            "",
+            "   ",
+            "ftp://example.com/video.mp4",
+            "javascript:alert(1)",
+            "http://user:pass@youtube.com/watch?v=123",
+            "http://localhost:8000/video.mp4",
+            "http://127.0.0.1/video.mp4",
+            "http://169.254.169.254/latest/meta-data/",
+            "http://192.168.1.10/video.mp4",
+            "http://10.0.0.1/video.mp4",
+            "http://[::1]/video.mp4",
+            "https://mybox.local/video.mp4",
+        ]
+        for url in bad_urls:
+            with self.subTest(url=url):
+                with self.assertRaises(URLValidationError):
+                    validate_public_url(url, allow_dns_failure=True)
+
+    def test_identifies_supported_platforms(self) -> None:
+        self.assertEqual(identify_platform("www.youtube.com"), "youtube")
+        self.assertEqual(identify_platform("youtu.be"), "youtube")
+        self.assertEqual(identify_platform("www.instagram.com"), "instagram")
+        self.assertEqual(identify_platform("fb.watch"), "facebook")
+        self.assertEqual(identify_platform("x.com"), "x")
+        self.assertEqual(identify_platform("twitter.com"), "x")
+        self.assertIsNone(identify_platform("cdn.example.org"))
+
+
+class MediaLogicTests(unittest.TestCase):
+    def test_classify_resolution_standard_and_vertical(self) -> None:
+        self.assertEqual(classify_resolution(256, 144), (144, "144p"))
+        self.assertEqual(classify_resolution(426, 240), (240, "240p"))
+        self.assertEqual(classify_resolution(640, 360), (360, "360p"))
+        self.assertEqual(classify_resolution(854, 480), (480, "480p"))
+        self.assertEqual(classify_resolution(1280, 720), (720, "720p HD"))
+        self.assertEqual(classify_resolution(1920, 1080), (1080, "1080p Full HD"))
+        self.assertEqual(classify_resolution(2560, 1440), (1440, "1440p 2K"))
+        self.assertEqual(classify_resolution(3840, 2160), (2160, "2160p 4K"))
+        # Vertical 1080x1920 video should classify as 1080p Full HD, not upscaled
+        self.assertEqual(classify_resolution(1080, 1920), (1080, "1080p Full HD"))
+        # Ultrawide 1920x800 should classify via width as 1080p Full HD
+        self.assertEqual(classify_resolution(1920, 800), (1080, "1080p Full HD"))
+        # Non-standard 960x540 stays honest 540p
+        self.assertEqual(classify_resolution(960, 540), (540, "540p"))
+        self.assertIsNone(classify_resolution(None, None))
+
+    def test_sanitize_filename(self) -> None:
+        self.assertEqual(sanitize_filename('Test: Video / "2026"?'), "Test Video 2026")
+        self.assertEqual(sanitize_filename("..."), "video")
+
+
+class ApiTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self) -> None:
+        self.client = httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app),
+            base_url="http://testserver",
+        )
+
+    async def asyncTearDown(self) -> None:
+        await self.client.aclose()
+
+    async def test_homepage_contains_required_elements(self) -> None:
+        resp = await self.client.get("/")
+        self.assertEqual(resp.status_code, 200)
+        html = resp.text
+        self.assertIn("Shiva KVs Video Downloader", html)
+        self.assertIn('placeholder="Paste your video URL here..."', html)
+        self.assertIn("Fetch Video", html)
+
+    async def test_direct_stream_download_and_cleanup(self) -> None:
+        TEMP_ROOT.mkdir(parents=True, exist_ok=True)
+        temp_dir = TEMP_ROOT / "test_stream_cleanup_dir"
+        temp_dir.mkdir(parents=True, exist_ok=True)
+        sample_mp4 = temp_dir / "Stream Video (360p).mp4"
+        sample_mp4.write_bytes(b"\x00\x00\x00\x18ftypmp42")
+
+        with patch(
+            "app.main.download_mp4",
+            new=AsyncMock(return_value=(sample_mp4, "Stream Video (360p).mp4", temp_dir)),
+        ):
+            dl_resp = await self.client.get(
+                "/api/download",
+                params={"url": "https://www.youtube.com/watch?v=dQw4w9WgXcQ", "option": "360p"},
+            )
+        self.assertEqual(dl_resp.status_code, 200)
+        self.assertEqual(dl_resp.headers["content-type"], "video/mp4")
+        self.assertIn("Stream Video (360p).mp4", unquote(dl_resp.headers["content-disposition"]))
+        self.assertEqual(dl_resp.content, b"\x00\x00\x00\x18ftypmp42")
+        self.assertFalse(temp_dir.exists())
+
+    async def test_fetch_rejects_local_url(self) -> None:
+        resp = await self.client.post("/api/fetch", json={"url": "http://127.0.0.1:8000/secret.mp4"})
+        self.assertEqual(resp.status_code, 400)
+        self.assertIn("error", resp.json())
+
+    async def test_fetch_prepare_file_and_cleanup_workflow(self) -> None:
+        fake_media = CachedMedia(
+            source="youtube",
+            source_label="YouTube",
+            url="https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+            title="Sample Public Video",
+            thumbnail_url="https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg",
+            duration=212,
+            choices={
+                "360p": FormatChoice(
+                    key="360p",
+                    resolution=360,
+                    label="360p",
+                    filesize=123456,
+                    format_spec="18",
+                ),
+                "720p": FormatChoice(
+                    key="720p",
+                    resolution=720,
+                    label="720p HD",
+                    filesize=456789,
+                    format_spec="136+140",
+                ),
+            },
+            created_at=9999999999.0,
+        )
+
+        with patch("app.main.inspect_media", new=AsyncMock(return_value=fake_media)):
+            fetch_resp = await self.client.post(
+                "/api/fetch",
+                json={"url": "https://www.youtube.com/watch?v=dQw4w9WgXcQ"},
+            )
+        self.assertEqual(fetch_resp.status_code, 200)
+        body = fetch_resp.json()
+        self.assertEqual(body["source_label"], "YouTube")
+        self.assertEqual(body["title"], "Sample Public Video")
+        self.assertEqual([o["label"] for o in body["options"]], ["360p", "720p HD"])
+
+        TEMP_ROOT.mkdir(parents=True, exist_ok=True)
+        temp_dir = TEMP_ROOT / "test_cleanup_dir"
+        temp_dir.mkdir(parents=True, exist_ok=True)
+        sample_mp4 = temp_dir / "Sample Public Video (720p HD).mp4"
+        sample_mp4.write_bytes(b"\x00\x00\x00\x18ftypmp42")
+
+        with patch(
+            "app.main.download_mp4",
+            new=AsyncMock(return_value=(sample_mp4, "Sample Public Video (720p HD).mp4", temp_dir)),
+        ):
+            prep_resp = await self.client.post(
+                "/api/prepare",
+                json={"url": "https://www.youtube.com/watch?v=dQw4w9WgXcQ", "option": "720p"},
+            )
+        self.assertEqual(prep_resp.status_code, 200)
+        file_url = prep_resp.json()["file_url"]
+
+        dl_resp = await self.client.get(file_url)
+        self.assertEqual(dl_resp.status_code, 200)
+        self.assertEqual(dl_resp.headers["content-type"], "video/mp4")
+        self.assertIn("Sample Public Video (720p HD).mp4", unquote(dl_resp.headers["content-disposition"]))
+        self.assertEqual(dl_resp.content, b"\x00\x00\x00\x18ftypmp42")
+        # BackgroundTask should have deleted the temporary directory after serving
+        self.assertFalse(temp_dir.exists())
+
+
+if __name__ == "__main__":
+    unittest.main()
