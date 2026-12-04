@@ -10,7 +10,7 @@ import secrets
 import time
 from urllib.parse import quote
 
-from fastapi import FastAPI, HTTPException, Query
+from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 import httpx
@@ -128,10 +128,21 @@ async def fetch_video(payload: FetchRequest) -> dict:
     }
 
 
+def _is_ios_user_agent(user_agent: str | None) -> bool:
+    """Return True for iOS/iPadOS browsers that require H.264 or hvc1-tagged HEVC in MP4."""
+    ua = (user_agent or "").lower()
+    return any(token in ua for token in ("iphone", "ipad", "ipod"))
+
+
 @app.post("/api/prepare")
-async def prepare_download(payload: PrepareRequest) -> dict:
+async def prepare_download(payload: PrepareRequest, request: Request) -> dict:
     _purge_expired_prepared()
-    file_path, filename, temp_dir = await download_mp4(payload.url, payload.option)
+    prefer_ios = _is_ios_user_agent(request.headers.get("user-agent"))
+    file_path, filename, temp_dir = await download_mp4(
+        payload.url,
+        payload.option,
+        prefer_ios_h264=prefer_ios,
+    )
     token = secrets.token_urlsafe(24)
     _PREPARED_FILES[token] = PreparedFile(
         file_path=file_path,
@@ -161,10 +172,16 @@ async def serve_prepared_file(token: str) -> FileResponse:
 
 @app.get("/api/download")
 async def direct_download(
+    request: Request,
     url: str = Query(..., min_length=1),
     option: str = Query(..., min_length=1),
 ) -> StreamingResponse:
-    file_path, filename, temp_dir = await download_mp4(url, option)
+    prefer_ios = _is_ios_user_agent(request.headers.get("user-agent"))
+    file_path, filename, temp_dir = await download_mp4(
+        url,
+        option,
+        prefer_ios_h264=prefer_ios,
+    )
 
     def iter_file():
         try:

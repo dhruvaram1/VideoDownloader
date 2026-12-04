@@ -11,7 +11,7 @@ from urllib.parse import unquote
 
 import httpx
 
-from app.main import app
+from app.main import _is_ios_user_agent, app
 from app.media import (
     CachedMedia,
     FormatChoice,
@@ -185,6 +185,16 @@ class MediaLogicTests(unittest.TestCase):
                     "protocol": "https",
                 },
                 {
+                    "format_id": "dash-hevc",
+                    "ext": "mp4",
+                    "vcodec": "hev1.1.6.L120.90",
+                    "acodec": "none",
+                    "width": 1920,
+                    "height": 1080,
+                    "tbr": 2200,
+                    "protocol": "https",
+                },
+                {
                     "format_id": "dash-av1-only",
                     "ext": "mp4",
                     "vcodec": "av01.0.08M.08",
@@ -192,6 +202,16 @@ class MediaLogicTests(unittest.TestCase):
                     "width": 1920,
                     "height": 1080,
                     "tbr": 2500,
+                    "protocol": "https",
+                },
+                {
+                    "format_id": "dash-vp9-only",
+                    "ext": "mp4",
+                    "vcodec": "vp09.00.51.08",
+                    "acodec": "none",
+                    "width": 2560,
+                    "height": 1440,
+                    "tbr": 4500,
                     "protocol": "https",
                 },
             ],
@@ -205,8 +225,16 @@ class MediaLogicTests(unittest.TestCase):
 
         self.assertEqual(media.choices["720p"].format_spec, "dash-avc+140")
         self.assertFalse(media.choices["720p"].needs_transcode_video)
-        self.assertEqual(media.choices["1080p"].format_spec, "dash-av1-only+140")
-        self.assertTrue(media.choices["1080p"].needs_transcode_video)
+        self.assertEqual(media.choices["1080p"].format_spec, "dash-hevc+140")
+        self.assertTrue(media.choices["1080p"].needs_hevc_tag)
+        self.assertFalse(media.choices["1080p"].needs_transcode_video)
+        self.assertEqual(media.choices["1440p"].format_spec, "dash-vp9-only+140")
+        self.assertTrue(media.choices["1440p"].needs_transcode_video)
+
+    def test_ios_user_agent_detection(self) -> None:
+        self.assertTrue(_is_ios_user_agent("Mozilla/5.0 (iPhone; CPU iPhone OS 17_4 like Mac OS X)"))
+        self.assertTrue(_is_ios_user_agent("Mozilla/5.0 (iPad; CPU OS 17_0 like Mac OS X)"))
+        self.assertFalse(_is_ios_user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/124.0"))
 
     def test_ensure_ios_compatible_mp4_transcodes_incompatible_and_keeps_valid(self) -> None:
         ffmpeg_exe = get_ffmpeg_exe()
@@ -216,7 +244,7 @@ class MediaLogicTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             tmp_dir = Path(tmp)
             incompatible = tmp_dir / "incompatible.mp4"
-            # Odd dimensions + mpeg4 video + mp3-like/pcm or aac in mp4 (non-h264)
+            # Odd dimensions + mpeg4 video + aac in mp4 (non-h264)
             subprocess.run(
                 [
                     ffmpeg_exe,
@@ -239,10 +267,25 @@ class MediaLogicTests(unittest.TestCase):
                 capture_output=True,
                 check=True,
             )
+            # Desktop/Vercel fast path skips heavy video re-encoding on .mp4
+            fast_pass = _ensure_ios_compatible_mp4(
+                incompatible,
+                tmp_dir / "fast.mp4",
+                ffmpeg_exe=ffmpeg_exe,
+                allow_video_transcode=False,
+            )
+            self.assertEqual(fast_pass, incompatible)
+
+            # iOS path transcodes incompatible video cleanly to H.264 yuv420p + AAC
             dest = tmp_dir / "video.mp4"
-            out = _ensure_ios_compatible_mp4(incompatible, dest, ffmpeg_exe=ffmpeg_exe)
+            out = _ensure_ios_compatible_mp4(
+                incompatible,
+                dest,
+                ffmpeg_exe=ffmpeg_exe,
+                allow_video_transcode=True,
+            )
             self.assertEqual(out, dest)
-            vcodec, pix_fmt_ok, acodec = _probe_stream_codecs(ffmpeg_exe, out)
+            vcodec, pix_fmt_ok, _is_hvc1, acodec = _probe_stream_codecs(ffmpeg_exe, out)
             self.assertEqual(vcodec, "h264")
             self.assertTrue(pix_fmt_ok)
             self.assertEqual(acodec, "aac")
