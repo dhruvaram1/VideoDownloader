@@ -174,9 +174,10 @@ async def direct_download(
         finally:
             remove_temp_dir(temp_dir)
 
+    ascii_name = filename.encode("ascii", "ignore").decode("ascii").replace('"', "") or "video.mp4"
     encoded_name = quote(filename, safe="")
     headers = {
-        "Content-Disposition": f"attachment; filename*=UTF-8''{encoded_name}",
+        "Content-Disposition": f'attachment; filename="{ascii_name}"; filename*=UTF-8\'\'{encoded_name}',
         "Content-Length": str(file_path.stat().st_size),
     }
     return StreamingResponse(

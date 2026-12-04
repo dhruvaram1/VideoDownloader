@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+import subprocess
+import tempfile
 import unittest
 from unittest.mock import AsyncMock, patch
 from urllib.parse import unquote
@@ -13,10 +16,13 @@ from app.media import (
     CachedMedia,
     FormatChoice,
     TEMP_ROOT,
+    _ensure_ios_compatible_mp4,
     _extract_ytdlp_info_sync,
+    _probe_stream_codecs,
     _select_best_audio,
     _translate_ytdlp_error,
     classify_resolution,
+    get_ffmpeg_exe,
     sanitize_filename,
 )
 from app.security import URLValidationError, identify_platform, validate_public_url
@@ -146,6 +152,104 @@ class MediaLogicTests(unittest.TestCase):
             media = _extract_ytdlp_info_sync("https://x.com/user/status/123", "x")
         self.assertEqual([c.label for c in media.choices.values()], ["480p", "720p HD"])
         self.assertEqual(media.choices["720p"].format_spec, "http-2176")
+
+    def test_prefers_h264_over_progressive_non_h264_and_flags_transcode(self) -> None:
+        sample_info = {
+            "title": "iOS Codec Test",
+            "formats": [
+                {
+                    "format_id": "140",
+                    "ext": "m4a",
+                    "vcodec": "none",
+                    "acodec": "mp4a.40.2",
+                    "abr": 128,
+                },
+                {
+                    "format_id": "prog-vp9",
+                    "ext": "mp4",
+                    "vcodec": "vp09.00.41.08",
+                    "acodec": "mp4a.40.2",
+                    "width": 1280,
+                    "height": 720,
+                    "tbr": 2000,
+                    "protocol": "https",
+                },
+                {
+                    "format_id": "dash-avc",
+                    "ext": "mp4",
+                    "vcodec": "avc1.64001F",
+                    "acodec": "none",
+                    "width": 1280,
+                    "height": 720,
+                    "tbr": 1500,
+                    "protocol": "https",
+                },
+                {
+                    "format_id": "dash-av1-only",
+                    "ext": "mp4",
+                    "vcodec": "av01.0.08M.08",
+                    "acodec": "none",
+                    "width": 1920,
+                    "height": 1080,
+                    "tbr": 2500,
+                    "protocol": "https",
+                },
+            ],
+        }
+        with (
+            patch("app.media.get_ffmpeg_exe", return_value="ffmpeg"),
+            patch("app.media.yt_dlp.YoutubeDL") as mock_ydl_cls,
+        ):
+            mock_ydl_cls.return_value.__enter__.return_value.extract_info.return_value = sample_info
+            media = _extract_ytdlp_info_sync("https://www.youtube.com/watch?v=abc", "youtube")
+
+        self.assertEqual(media.choices["720p"].format_spec, "dash-avc+140")
+        self.assertFalse(media.choices["720p"].needs_transcode_video)
+        self.assertEqual(media.choices["1080p"].format_spec, "dash-av1-only+140")
+        self.assertTrue(media.choices["1080p"].needs_transcode_video)
+
+    def test_ensure_ios_compatible_mp4_transcodes_incompatible_and_keeps_valid(self) -> None:
+        ffmpeg_exe = get_ffmpeg_exe()
+        if not ffmpeg_exe:
+            self.skipTest("ffmpeg executable unavailable")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            incompatible = tmp_dir / "incompatible.mp4"
+            # Odd dimensions + mpeg4 video + mp3-like/pcm or aac in mp4 (non-h264)
+            subprocess.run(
+                [
+                    ffmpeg_exe,
+                    "-hide_banner",
+                    "-y",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    "testsrc=duration=0.2:size=321x241",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    "sine=frequency=440:duration=0.2",
+                    "-c:v",
+                    "mpeg4",
+                    "-c:a",
+                    "aac",
+                    str(incompatible),
+                ],
+                capture_output=True,
+                check=True,
+            )
+            dest = tmp_dir / "video.mp4"
+            out = _ensure_ios_compatible_mp4(incompatible, dest, ffmpeg_exe=ffmpeg_exe)
+            self.assertEqual(out, dest)
+            vcodec, pix_fmt_ok, acodec = _probe_stream_codecs(ffmpeg_exe, out)
+            self.assertEqual(vcodec, "h264")
+            self.assertTrue(pix_fmt_ok)
+            self.assertEqual(acodec, "aac")
+
+            # Already valid H.264 yuv420p + AAC MP4 passes through untouched
+            passthrough = _ensure_ios_compatible_mp4(dest, tmp_dir / "other.mp4", ffmpeg_exe=ffmpeg_exe)
+            self.assertEqual(passthrough, dest)
 
 
 class ApiTests(unittest.IsolatedAsyncioTestCase):

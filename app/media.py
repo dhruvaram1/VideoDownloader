@@ -75,6 +75,7 @@ class FormatChoice:
     filesize: int | None
     format_spec: str
     needs_transcode_audio: bool = False
+    needs_transcode_video: bool = False
     direct_url: str | None = None
     direct_ext: str | None = None
 
@@ -161,19 +162,27 @@ def classify_resolution(width: int | None, height: int | None) -> tuple[int, str
     return short_side, f"{short_side}p"
 
 
+def _is_h264_compatible(vcodec: str | None, ext: str) -> bool:
+    """Return True if the declared video codec is iOS-compatible H.264 (or unknown MP4)."""
+    vc = (vcodec or "").strip().lower()
+    if not vc:
+        return ext.lower() == "mp4"
+    return vc.startswith("avc") or "h264" in vc
+
+
 def _format_score(fmt: dict[str, Any]) -> tuple[int, int, int, int, float]:
-    """Score a video format so native H.264/MP4 streams are preferred over transcode candidates."""
+    """Score a video format so iOS-compatible H.264/MP4 streams are preferred over other codecs."""
     ext = (fmt.get("ext") or "").lower()
-    vcodec = (fmt.get("vcodec") or "").lower()
+    vcodec = fmt.get("vcodec")
     acodec_raw = fmt.get("acodec")
     protocol = (fmt.get("protocol") or "").lower()
 
     is_mp4 = 1 if ext == "mp4" else 0
-    is_avc = 1 if (vcodec.startswith("avc") or "h264" in vcodec or (not vcodec and is_mp4)) else 0
+    is_avc = 1 if _is_h264_compatible(vcodec, ext) else 0
     has_audio = 1 if acodec_raw != "none" else 0
     is_direct_http = 1 if protocol in {"http", "https"} else 0
     tbr = float(fmt.get("tbr") or fmt.get("vbr") or 0.0)
-    return (has_audio, is_avc, is_mp4, is_direct_http, tbr)
+    return (is_avc, has_audio, is_mp4, is_direct_http, tbr)
 
 
 def _select_best_audio(formats: list[dict[str, Any]]) -> dict[str, Any] | None:
@@ -257,26 +266,109 @@ def _translate_ytdlp_error(raw_message: str, platform: str | None) -> str:
     return f"Could not retrieve video information from {platform_name}. Make sure the URL points to a public video."
 
 
+def _run_ffmpeg_probe(ffmpeg_exe: str, source: str, *, timeout: int = 8) -> str:
+    """Run ffmpeg -i on a URL or local file and return stderr stream info."""
+    try:
+        proc = subprocess.run(
+            [ffmpeg_exe, "-hide_banner", "-i", source],
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            check=False,
+        )
+        return proc.stderr or ""
+    except Exception:
+        return ""
+
+
 def _probe_direct_dimensions(url: str) -> tuple[int | None, int | None]:
     """Use ffmpeg header probing (no full download) to inspect genuine dimensions of a direct video."""
     ffmpeg_exe = get_ffmpeg_exe()
     if not ffmpeg_exe:
         return None, None
-    try:
-        proc = subprocess.run(
-            [ffmpeg_exe, "-hide_banner", "-i", url],
-            capture_output=True,
-            text=True,
-            timeout=8,
-            check=False,
-        )
-        output = proc.stderr or ""
-        match = re.search(r"Video:.*?,\s*(\d{2,5})x(\d{2,5})", output)
-        if match:
-            return int(match.group(1)), int(match.group(2))
-    except Exception:
-        pass
+    output = _run_ffmpeg_probe(ffmpeg_exe, url, timeout=8)
+    match = re.search(r"Video:.*?,\s*(\d{2,5})x(\d{2,5})", output)
+    if match:
+        return int(match.group(1)), int(match.group(2))
     return None, None
+
+
+def _probe_stream_codecs(ffmpeg_exe: str, file_path: Path) -> tuple[str | None, bool, str | None]:
+    """Return (video_codec, pix_fmt_is_8bit_420, audio_codec) from a local media file."""
+    output = _run_ffmpeg_probe(ffmpeg_exe, str(file_path), timeout=10)
+    video_match = re.search(r"Video:\s*([a-z0-9_]+)(.*)", output, re.IGNORECASE)
+    if video_match:
+        vcodec: str | None = video_match.group(1).lower()
+        pix_fmt_ok = bool(re.search(r"\byuvj?420p\b", video_match.group(2)))
+    else:
+        vcodec = None
+        pix_fmt_ok = False
+
+    audio_match = re.search(r"Audio:\s*([a-z0-9_]+)", output, re.IGNORECASE)
+    acodec = audio_match.group(1).lower() if audio_match else None
+    return vcodec, pix_fmt_ok, acodec
+
+
+def _ios_h264_encode_args() -> list[str]:
+    """FFmpeg arguments producing iOS-compatible 8-bit 4:2:0 H.264 video (handles odd dimensions)."""
+    return [
+        "-vf",
+        "pad=ceil(iw/2)*2:ceil(ih/2)*2",
+        "-c:v",
+        "libx264",
+        "-pix_fmt",
+        "yuv420p",
+        "-profile:v",
+        "high",
+        "-level",
+        "4.1",
+        "-preset",
+        "veryfast",
+        "-crf",
+        "21",
+    ]
+
+
+def _ensure_ios_compatible_mp4(
+    src_file: Path,
+    dest_file: Path,
+    *,
+    ffmpeg_exe: str | None,
+    force_video_transcode: bool = False,
+    force_audio_transcode: bool = False,
+) -> Path:
+    """Ensure the output MP4 uses iOS-compatible H.264 (yuv420p) video and AAC audio."""
+    is_mp4 = src_file.suffix.lower() == ".mp4"
+    if not ffmpeg_exe:
+        if is_mp4 and not force_video_transcode and not force_audio_transcode:
+            return src_file
+        raise MediaError("FFmpeg is required to package this video as an iOS-compatible MP4.", 500)
+
+    vcodec, pix_fmt_ok, acodec = _probe_stream_codecs(ffmpeg_exe, src_file)
+    if vcodec is None and is_mp4 and not force_video_transcode and not force_audio_transcode:
+        return src_file
+
+    video_ok = (not force_video_transcode) and (
+        (vcodec == "h264" and pix_fmt_ok) or (vcodec is None and is_mp4)
+    )
+    audio_ok = (not force_audio_transcode) and (acodec is None or acodec in {"aac", "mp3"})
+
+    if is_mp4 and video_ok and audio_ok:
+        return src_file
+
+    target = dest_file if dest_file != src_file else src_file.with_name(f"ios_{src_file.stem}.mp4")
+    cmd = [ffmpeg_exe, "-y", "-i", str(src_file)]
+    cmd.extend(["-c:v", "copy"] if video_ok else _ios_h264_encode_args())
+    cmd.extend(["-c:a", "copy"] if audio_ok else ["-c:a", "aac", "-b:a", "128k"])
+    cmd.extend(["-movflags", "+faststart", str(target)])
+
+    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=180, check=False)
+    if proc.returncode != 0 or not target.is_file():
+        raise MediaError("Could not package the downloaded stream into an iOS-compatible MP4.", 500)
+    if target != dest_file:
+        target.replace(dest_file)
+        return dest_file
+    return target
 
 
 async def _inspect_direct_video(url: str) -> CachedMedia:
@@ -496,6 +588,11 @@ def _extract_ytdlp_info_sync(url: str, platform: str) -> CachedMedia:
         res_num, label = classified
         key = f"{res_num}p"
 
+        is_h264 = _is_h264_compatible(vcodec_raw, ext)
+        if not is_h264 and not ffmpeg_exe:
+            # Cannot transcode VP9/AV1/HEVC into iOS-compatible H.264 MP4 without ffmpeg.
+            continue
+
         has_audio = acodec_raw != "none"
         if not has_audio and (not best_audio or not ffmpeg_exe):
             # Cannot merge video-only stream without an audio track and ffmpeg.
@@ -506,7 +603,9 @@ def _extract_ytdlp_info_sync(url: str, platform: str) -> CachedMedia:
                 continue
             format_spec = str(fmt_id)
             filesize = fmt.get("filesize") or fmt.get("filesize_approx")
-            needs_audio_transcode = ext != "mp4" and bool(acodec) and "mp4a" not in acodec and "aac" not in acodec
+            needs_audio_transcode = bool(acodec) and "mp4a" not in acodec and "aac" not in acodec and "mp3" not in acodec
+            if needs_audio_transcode and not ffmpeg_exe:
+                continue
         else:
             assert best_audio is not None
             format_spec = f"{fmt_id}+{best_audio['format_id']}"
@@ -524,6 +623,7 @@ def _extract_ytdlp_info_sync(url: str, platform: str) -> CachedMedia:
             filesize=int(filesize) if filesize else None,
             format_spec=format_spec,
             needs_transcode_audio=needs_audio_transcode,
+            needs_transcode_video=not is_h264,
         )
 
         existing = best_per_tier.get(key)
@@ -616,26 +716,20 @@ async def _download_direct_mp4(choice: FormatChoice, title: str, temp_dir: Path)
         else:
             raise MediaError("Too many redirects while downloading the direct video.", 502)
 
-    if raw_ext == ".mp4":
-        raw_path.rename(final_path)
-        return final_path, f"{sanitize_filename(title)}.mp4"
-
     ffmpeg_exe = get_ffmpeg_exe()
-    if not ffmpeg_exe:
+    if raw_ext != ".mp4" and not ffmpeg_exe:
         raise MediaError("FFmpeg is required to package this direct video into MP4.", 500)
 
-    def convert_to_mp4() -> None:
-        proc = subprocess.run(
-            [ffmpeg_exe, "-y", "-i", str(raw_path), "-c:v", "libx264", "-c:a", "aac", "-movflags", "+faststart", str(final_path)],
-            capture_output=True,
-            text=True,
-            timeout=180,
-            check=False,
-        )
-        if proc.returncode != 0 or not final_path.is_file():
-            raise MediaError("Failed to convert the direct video to MP4.", 500)
-
-    await asyncio.to_thread(convert_to_mp4)
+    downloaded = await asyncio.to_thread(
+        _ensure_ios_compatible_mp4,
+        raw_path,
+        final_path,
+        ffmpeg_exe=ffmpeg_exe,
+        force_video_transcode=(raw_ext != ".mp4"),
+        force_audio_transcode=(raw_ext != ".mp4"),
+    )
+    if downloaded != final_path:
+        downloaded.rename(final_path)
     return final_path, f"{sanitize_filename(title)}.mp4"
 
 
@@ -655,8 +749,14 @@ def _download_ytdlp_mp4_sync(url: str, source: str, choice: FormatChoice, title:
     }
     if ffmpeg_exe:
         ydl_opts["ffmpeg_location"] = ffmpeg_exe
-        if choice.needs_transcode_audio:
-            ydl_opts["postprocessor_args"] = {"merger": ["-c:v", "copy", "-c:a", "aac"]}
+        merger_args: list[str] = []
+        if choice.needs_transcode_video:
+            merger_args.extend(_ios_h264_encode_args())
+        else:
+            merger_args.extend(["-c:v", "copy"])
+        merger_args.extend(["-c:a", "aac", "-b:a", "128k"] if choice.needs_transcode_audio else ["-c:a", "copy"])
+        merger_args.extend(["-movflags", "+faststart"])
+        ydl_opts["postprocessor_args"] = {"merger": merger_args}
 
     try:
         with yt_dlp.YoutubeDL(ydl_opts) as ydl:
@@ -668,25 +768,22 @@ def _download_ytdlp_mp4_sync(url: str, source: str, choice: FormatChoice, title:
 
     mp4_files = list(temp_dir.glob("*.mp4"))
     if mp4_files:
-        downloaded = mp4_files[0]
+        src_file = mp4_files[0]
     else:
         candidates = [p for p in temp_dir.iterdir() if p.is_file() and not p.name.endswith(".part")]
         if not candidates:
             raise MediaError("Download completed without producing a video file.", 500)
         src_file = candidates[0]
-        if not ffmpeg_exe:
-            raise MediaError("FFmpeg is required to package this stream as MP4.", 500)
-        target_mp4 = temp_dir / "video.mp4"
-        proc = subprocess.run(
-            [ffmpeg_exe, "-y", "-i", str(src_file), "-c:v", "copy", "-c:a", "aac", "-movflags", "+faststart", str(target_mp4)],
-            capture_output=True,
-            text=True,
-            timeout=180,
-            check=False,
-        )
-        if proc.returncode != 0 or not target_mp4.is_file():
-            raise MediaError("Could not package the downloaded stream into MP4.", 500)
-        downloaded = target_mp4
+
+    target_mp4 = temp_dir / "video.mp4"
+    is_merged = "+" in choice.format_spec and src_file.suffix.lower() == ".mp4"
+    downloaded = _ensure_ios_compatible_mp4(
+        src_file,
+        target_mp4,
+        ffmpeg_exe=ffmpeg_exe,
+        force_video_transcode=choice.needs_transcode_video and not is_merged,
+        force_audio_transcode=choice.needs_transcode_audio and not is_merged,
+    )
 
     suffix = f" ({choice.label})" if choice.resolution else ""
     download_name = f"{sanitize_filename(title)}{suffix}.mp4"
