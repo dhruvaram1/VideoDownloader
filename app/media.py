@@ -23,6 +23,7 @@ from app.security import (
     PLATFORM_LABELS,
     URLValidationError,
     fetch_following_safe_redirects,
+    identify_platform,
     validate_public_url,
 )
 
@@ -682,6 +683,41 @@ def _extract_ytdlp_info_sync(url: str, platform: str) -> CachedMedia:
     )
 
 
+async def _resolve_instagram_share_url(url: str) -> str:
+    """Resolve Instagram /share/... links via standard HTTP redirects so yt-dlp's InstagramIE matches."""
+    if not urlsplit(url).path.lower().startswith("/share/"):
+        return url
+
+    headers = {
+        "User-Agent": (
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+            "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
+        )
+    }
+    async with httpx.AsyncClient(timeout=10.0) as client:
+        try:
+            resp, final_url = await fetch_following_safe_redirects(client, "HEAD", url, headers=headers)
+            if resp.status_code in {403, 405, 501} or urlsplit(final_url).path.lower().startswith("/share/"):
+                await resp.aclose()
+                resp, final_url = await fetch_following_safe_redirects(client, "GET", url, headers=headers)
+        except URLValidationError:
+            raise
+        except httpx.HTTPError:
+            return url
+        await resp.aclose()
+
+    final_parsed = urlsplit(final_url)
+    if "/accounts/login" in final_parsed.path.lower():
+        raise MediaError(
+            "Instagram requires authentication or restricts access to this video. "
+            "Private, age-restricted, or login-only content cannot be downloaded.",
+            400,
+        )
+    if final_parsed.hostname and identify_platform(final_parsed.hostname) == "instagram":
+        return final_url
+    return url
+
+
 async def inspect_media(raw_url: str) -> CachedMedia:
     """Validate URL, identify source, retrieve genuine metadata & MP4 resolution choices."""
     cleanup_stale_temp_dirs()
@@ -693,6 +729,10 @@ async def inspect_media(raw_url: str) -> CachedMedia:
         media = await _try_official_x_api(url)
         if media is None:
             media = await asyncio.to_thread(_extract_ytdlp_info_sync, url, platform)
+    elif platform == "instagram":
+        resolved_url = await _resolve_instagram_share_url(url)
+        media = await asyncio.to_thread(_extract_ytdlp_info_sync, resolved_url, platform)
+        _MEDIA_CACHE[resolved_url] = media
     else:
         media = await asyncio.to_thread(_extract_ytdlp_info_sync, url, platform)
 

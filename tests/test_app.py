@@ -15,10 +15,12 @@ from app.main import _is_ios_user_agent, app
 from app.media import (
     CachedMedia,
     FormatChoice,
+    MediaError,
     TEMP_ROOT,
     _ensure_ios_compatible_mp4,
     _extract_ytdlp_info_sync,
     _probe_stream_codecs,
+    _resolve_instagram_share_url,
     _select_best_audio,
     _translate_ytdlp_error,
     classify_resolution,
@@ -408,6 +410,23 @@ class ApiTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(dl_resp.content, b"\x00\x00\x00\x18ftypmp42")
         # BackgroundTask should have deleted the temporary directory after serving
         self.assertFalse(temp_dir.exists())
+
+    async def test_resolve_instagram_share_url(self) -> None:
+        fake_resp = httpx.Response(200)
+        with patch(
+            "app.media.fetch_following_safe_redirects",
+            new=AsyncMock(return_value=(fake_resp, "https://www.instagram.com/reel/ABC123/")),
+        ):
+            resolved = await _resolve_instagram_share_url("https://www.instagram.com/share/HiPSygZqr")
+        self.assertEqual(resolved, "https://www.instagram.com/reel/ABC123/")
+
+        login_resp = httpx.Response(200)
+        with patch(
+            "app.media.fetch_following_safe_redirects",
+            new=AsyncMock(return_value=(login_resp, "https://www.instagram.com/accounts/login/")),
+        ):
+            with self.assertRaises(MediaError):
+                await _resolve_instagram_share_url("https://www.instagram.com/share/HiPSygZqr")
 
 
 if __name__ == "__main__":
