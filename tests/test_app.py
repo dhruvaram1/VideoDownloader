@@ -89,6 +89,13 @@ class MediaLogicTests(unittest.TestCase):
         self.assertIn("anti-bot check", msg)
         self.assertNotIn("Private, age-restricted", msg)
 
+        ig_rate = _translate_ytdlp_error(
+            "ERROR: [Instagram] DggpBd8Bk2G: Requested content is not available, rate-limit reached or login required.",
+            "instagram",
+        )
+        self.assertIn("temporarily limiting", ig_rate)
+        self.assertNotIn("Private, age-restricted", ig_rate)
+
     def test_x_unknown_codec_progressive_and_audio_formats(self) -> None:
         sample_info = {
             "title": "Sample X Video",

@@ -233,6 +233,12 @@ def _translate_ytdlp_error(raw_message: str, platform: str | None) -> str:
             "direct MP4 URLs or running locally will work."
         )
 
+    if any(token in lower for token in ("429", "rate-limit", "rate limit", "too many requests", "blocked")):
+        return (
+            f"{platform_name} is temporarily limiting or blocking automated retrieval for this video. "
+            "Please try again later or verify that the post is publicly accessible."
+        )
+
     if any(
         token in lower
         for token in (
@@ -252,12 +258,6 @@ def _translate_ytdlp_error(raw_message: str, platform: str | None) -> str:
         return (
             f"{platform_name} requires authentication or restricts access to this video. "
             "Private, age-restricted, or login-only content cannot be downloaded."
-        )
-
-    if any(token in lower for token in ("429", "rate-limit", "rate limit", "too many requests", "blocked")):
-        return (
-            f"{platform_name} is temporarily limiting or blocking automated retrieval for this video. "
-            "Please try again later or verify that the post is publicly accessible."
         )
 
     if any(token in lower for token in ("404", "not found", "unavailable", "removed", "deleted", "does not exist")):
