@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
+import inspect
 import os
 from pathlib import Path
 import secrets
@@ -72,7 +73,20 @@ async def lifespan(_app: FastAPI):
     cleanup_stale_temp_dirs()
 
 
-app = FastAPI(title="Shiva KV's Video Downloader", lifespan=lifespan)
+_fastapi_kwargs: dict = {
+    "title": "Shiva KV's Video Downloader",
+    "lifespan": lifespan,
+}
+if "telemetry" in inspect.signature(FastAPI.__init__).parameters:
+    _fastapi_kwargs["telemetry"] = {
+        "tracing": False,
+        "metrics": False,
+        "logs": False,
+        "operation_spans": False,
+        "auto_configure": False,
+    }
+
+app = FastAPI(**_fastapi_kwargs)
 app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
 

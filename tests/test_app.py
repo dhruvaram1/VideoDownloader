@@ -245,6 +245,11 @@ class MediaLogicTests(unittest.TestCase):
         self.assertTrue(_is_ios_user_agent("Mozilla/5.0 (iPad; CPU OS 17_0 like Mac OS X)"))
         self.assertFalse(_is_ios_user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/124.0"))
 
+    def test_fastapi_native_telemetry_disabled_for_vercel_compat(self) -> None:
+        native_telemetry = getattr(app, "_native_telemetry", None)
+        if native_telemetry is not None:
+            self.assertFalse(native_telemetry.enabled())
+
     def test_ensure_ios_compatible_mp4_transcodes_incompatible_and_keeps_valid(self) -> None:
         ffmpeg_exe = get_ffmpeg_exe()
         if not ffmpeg_exe:
